@@ -18,6 +18,7 @@ public struct OnboardingFlowView: View {
     @State private var isGenerating = false
     @State private var planningError: String?
     @State private var showingOnlineServices = false
+    @State private var showingWeeklyPlanImport = false
     
     // Active Plan Draft
     @State private var planDraft: CustomPlanDraft = CustomPlanDraft(
@@ -159,6 +160,9 @@ public struct OnboardingFlowView: View {
         }
         .disabled(isGenerating || isRefining)
         .sheet(isPresented: $showingOnlineServices) { OnlineServicesSheet(store: store) }
+        .sheet(isPresented: $showingWeeklyPlanImport) {
+            WeeklyPlanImportSheet(store: store, weekOf: Date(), requiredBaseline: true)
+        }
         .alert("Planning needs attention", isPresented: Binding(get: { planningError != nil }, set: { if !$0 { planningError = nil } })) {
             Button("Dismiss") { planningError = nil }
             Button("OK") { planningError = nil }
@@ -362,7 +366,51 @@ public struct OnboardingFlowView: View {
                     }
                 }
             }
+
+            VStack(alignment: .leading, spacing: 10) {
+                Text("THIS WEEK'S REQUIRED TASKS")
+                    .font(.system(size: 11, weight: .bold, design: .monospaced))
+                    .foregroundColor(AscendTheme.textTertiary)
+
+                Button { showingWeeklyPlanImport = true } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "calendar.badge.plus")
+                            .font(.system(size: 18, weight: .semibold))
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("Upload this week's minimum tasks")
+                                .font(.system(size: 14, weight: .semibold))
+                            Text(currentWeekBaselineTaskCount == 0
+                                 ? "Choose a plan file or paste the weekly headings"
+                                 : "\(currentWeekBaselineTaskCount) required tasks added for this week")
+                                .font(.system(size: 11))
+                                .multilineTextAlignment(.leading)
+                        }
+                        Spacer(minLength: 4)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 12, weight: .bold))
+                    }
+                    .foregroundColor(AscendTheme.cyberCyan)
+                    .padding(14)
+                    .background(RoundedRectangle(cornerRadius: 12).fill(AscendTheme.cardBackground))
+                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(AscendTheme.cardBorder, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+
+                Text("Included headings become required tasks in Daily Plan. Add extra tasks there whenever you need. Weekly plans can also be uploaded again from Daily Plan. Automatic AI planning can be added in a later version.")
+                    .font(.system(size: 12))
+                    .foregroundColor(AscendTheme.textSecondary)
+                    .lineSpacing(2)
+            }
+            .padding(.top, 4)
         }
+    }
+
+    private var currentWeekBaselineTaskCount: Int {
+        let start = WeeklyPlanEngine.monday(containing: Date())
+        let importedIDs = store.state.weeklyPlans
+            .filter { Calendar.current.isDate($0.weekStart, inSameDayAs: start) }
+            .flatMap(\.taskIDs)
+        return Set(importedIDs).count
     }
     
     @ViewBuilder
@@ -737,7 +785,12 @@ public struct OnboardingFlowView: View {
             )
             realDailyQuests.append(dq)
         }
-        store.state.dailyQuests = realDailyQuests
+        let importedWeeklyTasks = store.state.dailyQuests.filter { $0.weeklyPlanID != nil }.map { task in
+            var task = task
+            if task.mainQuestId == nil { task.mainQuestId = mqId }
+            return task
+        }
+        store.state.dailyQuests = realDailyQuests + importedWeeklyTasks
         
         // Convert Side Habit drafts
         var realSideQuests: [SideQuest] = []

@@ -28,7 +28,7 @@ public struct DailyPlanView: View {
                         DatePicker("Plan date", selection: $selectedDate, displayedComponents: .date)
                             .datePickerStyle(.compact).font(.subheadline)
                         Button { showingWeeklyPlan = true } label: {
-                            Label("Week", systemImage: "square.and.arrow.down")
+                            Label("Weekly plan", systemImage: "square.and.arrow.down")
                         }.foregroundColor(AscendTheme.cyberCyan)
                     }.padding(.horizontal).padding(.top, 8)
                     Stepper("Focus budget: \(availableHours, specifier: "%.1f") hours", value: $availableHours, in: 1...14, step: 0.5)

@@ -6,6 +6,7 @@ struct WeeklyPlanImportSheet: View {
     @ObservedObject var store: AppDataStore
     @Environment(\.dismiss) private var dismiss
     @State var weekOf: Date
+    var requiredBaseline: Bool = false
     @State private var text = ""
     @State private var sourceName = "Pasted weekly plan"
     @State private var items: [WeeklyPlanItem] = []
@@ -29,7 +30,9 @@ struct WeeklyPlanImportSheet: View {
                             Label("Choose a text, Markdown, or PDF file", systemImage: "doc.badge.arrow.up")
                         }
                         TextEditor(text: $text).frame(minHeight: 180).accessibilityLabel("Weekly plan text")
-                        Text("Use weekday headings and task titles ending in durations. Each main heading becomes one task. Nested exercises are skipped; optional durations stay in the heading notes. PDF files must contain selectable text.")
+                        Text(requiredBaseline
+                             ? "Use weekday headings and task titles ending in durations. Each included heading becomes a required task for the week. Nested exercises are skipped. PDF files must contain selectable text."
+                             : "Use weekday headings and task titles ending in durations. Each main heading becomes one task. Nested exercises are skipped; optional durations stay in the heading notes. PDF files must contain selectable text.")
                             .font(.caption)
                         Text("Monday\nPython: Collections and mutability (60 min)\nAdvanced Python CLI: Project setup (90 min)\nTuesday\nYour next topic (60 min)")
                             .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
@@ -40,8 +43,14 @@ struct WeeklyPlanImportSheet: View {
                 } else {
                     Section {
                         Text("Review \(items.filter { $0.included }.count) tasks before adding them")
-                        Text("DSA Practice, PHC QA, Sahota Services, and Portfolio Work are always included for all seven days. DSA and CLI headings update those activities' topics instead of creating duplicates.").font(.caption)
-                        Text("Dates follow the week selected above. Reimporting the same task on the same day skips duplicates. Optional durations remain attached to the main heading. A heading explicitly marked optional is excluded from automatic scheduling. Outside commitments are added after your core work and do not use its focus budget.")
+                        if requiredBaseline {
+                            Text("Every included heading will be a required task for this week. You can add other tasks from Daily Plan at any time.").font(.caption)
+                        } else {
+                            Text("DSA Practice, PHC QA, Sahota Services, and Portfolio Work are always included for all seven days. DSA and CLI headings update those activities' topics instead of creating duplicates.").font(.caption)
+                        }
+                        Text(requiredBaseline
+                             ? "Dates follow the week selected above. Reimporting the same task on the same day skips duplicates. Outside commitments are added after your core work and do not use its focus budget."
+                             : "Dates follow the week selected above. Reimporting the same task on the same day skips duplicates. Optional durations remain attached to the main heading. A heading explicitly marked optional is excluded from automatic scheduling. Outside commitments are added after your core work and do not use its focus budget.")
                             .font(.caption)
                     }
                     ForEach($items) { $item in
@@ -52,7 +61,7 @@ struct WeeklyPlanImportSheet: View {
                                 ForEach(0..<7, id: \.self) { index in Text(WeeklyPlanEngine.weekdays[index]).tag(index) }
                             }
                             Stepper("\(item.minutes) minutes", value: $item.minutes, in: 5...720, step: 5)
-                            Toggle("Optional", isOn: $item.optional)
+                            if !requiredBaseline { Toggle("Optional", isOn: $item.optional) }
                             Toggle("Outside core focus budget", isOn: $item.external)
                             if !item.notes.isEmpty { Text(item.notes).font(.caption) }
                         }
@@ -103,7 +112,9 @@ struct WeeklyPlanImportSheet: View {
             .alert("Weekly plan added", isPresented: Binding(get: { addedCount != nil }, set: { if !$0 { addedCount = nil } })) {
                 Button("Done") { dismiss() }
             } message: {
-                Text("Added \(addedCount ?? 0) tasks. Existing tasks on the same date were skipped. Choose a date in Daily Plan to see its checklist, or generate a schedule for that date.")
+                Text(requiredBaseline
+                     ? "Added \(addedCount ?? 0) required tasks. Existing tasks on the same date were skipped. Find them in Daily Plan, and add other tasks there whenever you need."
+                     : "Added \(addedCount ?? 0) tasks. Existing tasks on the same date were skipped. Choose a date in Daily Plan to see its checklist, or generate a schedule for that date.")
             }
         }
     }
@@ -135,7 +146,11 @@ struct WeeklyPlanImportSheet: View {
     private func extract() {
         guard text.count <= 150_000 else { error = "Import one week's headings at a time (up to 150,000 characters)."; return }
         let parsed = WeeklyPlanEngine.parse(text)
-        items = parsed.items
+        items = requiredBaseline ? parsed.items.map { item in
+            var requiredItem = item
+            requiredItem.optional = false
+            return requiredItem
+        } : parsed.items
         warnings = parsed.warnings
     }
 
