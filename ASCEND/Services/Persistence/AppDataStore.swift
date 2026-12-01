@@ -21,6 +21,7 @@ public struct AppState: Codable, Sendable {
     public var cosmeticCatalogue: [CosmeticItem]
     public var miniMainQuests: [MiniMainQuest]
     public var challenge75: Challenge75?
+    public var additionalChallenge75: [Challenge75]
     public var weeklyPlans: [ImportedWeeklyPlan]
     public var selectedFairy: FairyPalette?
     public var activeFocusSession: ActiveFocusSession?
@@ -44,6 +45,7 @@ public struct AppState: Codable, Sendable {
         cosmeticCatalogue: [CosmeticItem] = CosmeticCatalogue.allItems,
         miniMainQuests: [MiniMainQuest] = [],
         challenge75: Challenge75? = nil,
+        additionalChallenge75: [Challenge75] = [],
         weeklyPlans: [ImportedWeeklyPlan] = [],
         selectedFairy: FairyPalette? = .flora,
         activeFocusSession: ActiveFocusSession? = nil
@@ -66,6 +68,7 @@ public struct AppState: Codable, Sendable {
         self.cosmeticCatalogue = cosmeticCatalogue
         self.miniMainQuests = miniMainQuests
         self.challenge75 = challenge75
+        self.additionalChallenge75 = additionalChallenge75
         self.weeklyPlans = weeklyPlans
         self.activeFocusSession = activeFocusSession
         self.selectedFairy = selectedFairy
@@ -92,11 +95,27 @@ public struct AppState: Codable, Sendable {
         self.cosmeticCatalogue = try container.decodeIfPresent([CosmeticItem].self, forKey: .cosmeticCatalogue) ?? CosmeticCatalogue.allItems
         self.miniMainQuests = try container.decodeIfPresent([MiniMainQuest].self, forKey: .miniMainQuests) ?? []
         self.challenge75 = try container.decodeIfPresent(Challenge75.self, forKey: .challenge75)
+        self.additionalChallenge75 = try container.decodeIfPresent([Challenge75].self, forKey: .additionalChallenge75) ?? []
         self.weeklyPlans = try container.decodeIfPresent([ImportedWeeklyPlan].self, forKey: .weeklyPlans) ?? []
         self.activeFocusSession = try container.decodeIfPresent(ActiveFocusSession.self, forKey: .activeFocusSession)
         self.selectedFairy = try container.decodeIfPresent(FairyPalette.self, forKey: .selectedFairy)
         updateFairyProgress()
         cleanDisplayText()
+    }
+
+    public func challenge(for variant: Challenge75Variant) -> Challenge75? {
+        if challenge75?.challengeVariant == variant { return challenge75 }
+        return additionalChallenge75.first { $0.challengeVariant == variant }
+    }
+
+    public mutating func setChallenge(_ challenge: Challenge75, for variant: Challenge75Variant) {
+        if variant == .hard { challenge75 = challenge; return }
+        additionalChallenge75.removeAll { $0.challengeVariant == variant }
+        additionalChallenge75.append(challenge)
+    }
+
+    public var all75DayChallenges: [Challenge75] {
+        ([challenge75].compactMap { $0 } + additionalChallenge75)
     }
 }
 
@@ -429,6 +448,15 @@ extension AppState {
                 challenge75!.weeks[i].reflection = AscendText.clean(challenge75!.weeks[i].reflection)
                 challenge75!.weeks[i].wentWell = AscendText.clean(challenge75!.weeks[i].wentWell)
                 challenge75!.weeks[i].improve = AscendText.clean(challenge75!.weeks[i].improve)
+            }
+        }
+        for i in additionalChallenge75.indices {
+            for j in additionalChallenge75[i].days.indices { additionalChallenge75[i].days[j].notes = AscendText.clean(additionalChallenge75[i].days[j].notes) }
+            for j in additionalChallenge75[i].weeks.indices {
+                additionalChallenge75[i].weeks[j].gymProgress = AscendText.clean(additionalChallenge75[i].weeks[j].gymProgress)
+                additionalChallenge75[i].weeks[j].reflection = AscendText.clean(additionalChallenge75[i].weeks[j].reflection)
+                additionalChallenge75[i].weeks[j].wentWell = AscendText.clean(additionalChallenge75[i].weeks[j].wentWell)
+                additionalChallenge75[i].weeks[j].improve = AscendText.clean(additionalChallenge75[i].weeks[j].improve)
             }
         }
     }

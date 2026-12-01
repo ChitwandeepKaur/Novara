@@ -5,6 +5,7 @@ struct Challenge75View: View {
     @ObservedObject var store: AppDataStore
     @State private var startDate = Challenge75().startDate
     @State private var page = "Dashboard"
+    @State private var selectedVariant: Challenge75Variant = .hard
     @State private var selectedDay = 1
     @State private var selectedWeek = 1
     @State private var editingDay: ChallengeDay?
@@ -19,7 +20,10 @@ struct Challenge75View: View {
                 ParticleFieldView(particleCount: 18)
                 ScrollView {
                     VStack(alignment: .leading, spacing: 20) {
-                        if let challenge = store.state.challenge75 {
+                        Picker("Challenge variant", selection: $selectedVariant) {
+                            ForEach(Challenge75Variant.allCases) { variant in Text(variant.title).tag(variant) }
+                        }.pickerStyle(.menu)
+                        if let challenge = store.state.challenge(for: selectedVariant) {
                             Picker("Challenge section", selection: $page) {
                                 ForEach(pages, id: \.self) { Text($0) }
                             }.pickerStyle(.segmented)
@@ -44,19 +48,33 @@ struct Challenge75View: View {
             }
             .navigationTitle("75-Day Challenge")
             .navigationBarTitleDisplayMode(.inline)
-            .onAppear { selectToday() }
+            .onAppear { selectToday(); promptForWeekendReview() }
+            .onChange(of: page) { _, _ in promptForWeekendReview() }
+            .onChange(of: selectedVariant) { _, _ in selectToday(); promptForWeekendReview() }
             .onChange(of: scenePhase) { _, phase in if phase == .active { selectToday() } }
-            .sheet(item: $editingDay) { ChallengeDayEditor(store: store, entry: $0) }
-            .sheet(item: $editingWeek) { ChallengeWeekEditor(store: store, entry: $0) }
+            .sheet(item: $editingDay) { ChallengeDayEditor(store: store, entry: $0, variant: selectedVariant) }
+            .sheet(item: $editingWeek) { ChallengeWeekEditor(store: store, entry: $0, variant: selectedVariant) }
         }
     }
 
     private func selectToday() {
         var updated = store.state
         if ChallengeEngine.reconcileRewards(in: &updated) > 0 { store.state = updated }
-        guard let challenge = store.state.challenge75 else { return }
+        guard let challenge = store.state.challenge(for: selectedVariant) else { return }
         selectedDay = min(75, max(1, challenge.dayNumber()))
         selectedWeek = (selectedDay - 1) / 7 + 1
+    }
+
+    private func promptForWeekendReview() {
+        guard let challenge = store.state.challenge(for: selectedVariant) else { return }
+        let weekday = Calendar.current.component(.weekday, from: Date())
+        guard weekday == 1 || weekday == 7 else { return }
+        let day = challenge.dayNumber()
+        guard (1...75).contains(day) else { return }
+        let weekNumber = (day - 1) / 7 + 1
+        guard challenge.week(weekNumber).studyHoursReviewed != true else { return }
+        selectedWeek = weekNumber
+        editingWeek = challenge.week(weekNumber)
     }
 
     private var setup: some View {
@@ -64,13 +82,13 @@ struct Challenge75View: View {
             VStack(alignment: .leading, spacing: 16) {
                 FairyWings().frame(height: 100)
                 Text("75 days of showing up").font(.system(size: 28, design: .serif))
-                Text("Your tracker: 8+ learning hours, 7,000+ steps, 30+ minutes of movement, 2+ L water, and 7+ hours of sleep. Nutrition, treat meals, calories, and reflection have their own logs.")
+                Text(setupDescription)
                     .font(.subheadline).foregroundColor(AscendTheme.textSecondary)
                 DatePicker("Start date", selection: $startDate, displayedComponents: .date)
                 Text("Your default start date is November 9, 2026. Keep it or choose another date.")
                     .font(.caption).foregroundColor(AscendTheme.textSecondary)
-                GlowingButton(title: "Add challenge", icon: "sparkles") {
-                    store.state.challenge75 = Challenge75(startDate: startDate)
+                GlowingButton(title: "Add \(selectedVariant.title)", icon: "sparkles") {
+                    store.state.setChallenge(Challenge75(startDate: startDate, variant: selectedVariant), for: selectedVariant)
                     store.saveImmediately()
                     selectToday()
                 }
@@ -78,58 +96,74 @@ struct Challenge75View: View {
         }
     }
 
+    private var setupDescription: String {
+        switch selectedVariant {
+        case .hard: return "The original tracker: 8+ learning hours, 7,000+ steps, 30+ minutes of movement, 2+ L water, and 7+ hours of sleep. Nutrition, treat meals, calories, and reflection have their own logs."
+        case .workout: return "Complete at least 30 minutes of workout or exercise each day for 75 days."
+        case .dsa: return "Complete at least 3 LeetCode questions each day for 75 days."
+        }
+    }
+
     private func dashboard(_ challenge: Challenge75) -> some View {
         let day = min(75, max(0, challenge.dayNumber()))
-        let logged = challenge.days.filter { !$0.rating.isEmpty }.count
+        let logged = challenge.days.filter {
+            selectedVariant == .hard ? !$0.rating.isEmpty : $0.goalsCompleted(for: selectedVariant) == 1
+        }.count
         return VStack(alignment: .leading, spacing: 18) {
             GlassCard {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("Day \(day) of 75").font(.system(size: 30, design: .serif))
+                    Text("\(challenge.challengeVariant.title): Day \(day) of 75").font(.system(size: 25, design: .serif))
                     Text("\(challenge.startDate.formatted(date: .abbreviated, time: .omitted)) – \(challenge.date(for: 75).formatted(date: .abbreviated, time: .omitted))").font(.caption)
                     Text("\(logged) days completed • \(75 - logged) remaining • \(Int(Double(logged) / 75 * 100))%")
                     ProgressView(value: Double(logged), total: 75).tint(AscendTheme.electricBlue)
-                    Text("Like the sheet, a day counts as completed when you give it a Green, Yellow, or Red rating. Calendar progress is separate.").font(.caption)
+                    Text(selectedVariant == .hard ? "A day counts as complete when you give it a Green, Yellow, or Red rating." : "A day counts as complete when you meet its daily goal.").font(.caption)
                 }.foregroundColor(AscendTheme.textPrimary)
             }
-            ChallengeDailyPanel(store: store)
-            ChallengeXPCard(store: store)
-            SectionHeader(title: "Overall performance", icon: "chart.bar")
-            ChallengeSummaryRows(days: challenge.days)
-            SectionHeader(title: "Current / longest streak", icon: "flame")
-            GlassCard {
-                VStack(spacing: 12) {
-                    ForEach(ChallengeMetric.allCases) { metric in
-                        let streak = ChallengeEngine.streak(metric, in: challenge, through: day)
-                        stat(metric.title, "\(streak.current) / \(streak.longest)")
+            ChallengeDailyPanel(store: store, variant: selectedVariant)
+            ChallengeXPCard(store: store, variant: selectedVariant)
+            if selectedVariant == .hard {
+                SectionHeader(title: "Overall performance", icon: "chart.bar")
+                ChallengeSummaryRows(days: challenge.days)
+                SectionHeader(title: "Current / longest streak", icon: "flame")
+                GlassCard {
+                    VStack(spacing: 12) {
+                        ForEach(ChallengeMetric.allCases) { metric in
+                            let streak = ChallengeEngine.streak(metric, in: challenge, through: day)
+                            stat(metric.title, "\(streak.current) / \(streak.longest)")
+                        }
                     }
                 }
-            }
-            SectionHeader(title: "Personal bests", icon: "trophy")
-            GlassCard {
-                VStack(spacing: 12) {
-                    stat("Highest learning hours", number(challenge.days.compactMap { $0.learningHours }.max()))
-                    stat("Highest step count", number(challenge.days.compactMap { $0.steps }.max()))
-                    ForEach([ChallengeMetric.learning, .steps, .movement, .green]) { metric in
-                        stat("Longest \(metric.title.lowercased()) streak", "\(ChallengeEngine.streak(metric, in: challenge, through: day).longest)")
+                SectionHeader(title: "Personal bests", icon: "trophy")
+                GlassCard {
+                    VStack(spacing: 12) {
+                        stat("Highest learning hours", number(challenge.days.compactMap { $0.learningHours }.max()))
+                        stat("Highest step count", number(challenge.days.compactMap { $0.steps }.max()))
+                        ForEach([ChallengeMetric.learning, .steps, .movement, .green]) { metric in
+                            stat("Longest \(metric.title.lowercased()) streak", "\(ChallengeEngine.streak(metric, in: challenge, through: day).longest)")
+                        }
                     }
                 }
-            }
-            SectionHeader(title: "Recent trends", subtitle: "Last 7 calendar days vs previous 7", icon: "arrow.up.right")
-            GlassCard {
-                VStack(spacing: 12) {
-                    ForEach([ChallengeMetric.learning, .steps, .water, .sleep]) { metric in
-                        let change = ChallengeEngine.trend(metric, in: challenge, day: day)
-                        stat(metric.title, day < 14 ? "Need 14 days" : change.map { "\($0 >= 0 ? "↑" : "↓") \(number(abs($0)))" } ?? "No data")
+                SectionHeader(title: "Recent trends", subtitle: "Last 7 calendar days vs previous 7", icon: "arrow.up.right")
+                GlassCard {
+                    VStack(spacing: 12) {
+                        ForEach([ChallengeMetric.learning, .steps, .water, .sleep]) { metric in
+                            let change = ChallengeEngine.trend(metric, in: challenge, day: day)
+                            stat(metric.title, day < 14 ? "Need 14 days" : change.map { "\($0 >= 0 ? "↑" : "↓") \(number(abs($0)))" } ?? "No data")
+                        }
                     }
                 }
-            }
-            SectionHeader(title: "Milestones", subtitle: "Calendar milestones, as in the tracker", icon: "flag")
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 90))], spacing: 10) {
-                ForEach([7, 14, 21, 30, 45, 60, 75], id: \.self) { milestone in
-                    Label("Day \(milestone)", systemImage: day >= milestone ? "checkmark.seal.fill" : "seal")
-                        .font(.caption).foregroundColor(day >= milestone ? AscendTheme.metallicGold : AscendTheme.textSecondary)
-                        .padding(10).background(AscendTheme.cardBackground, in: RoundedRectangle(cornerRadius: 12))
+                SectionHeader(title: "Milestones", subtitle: "Calendar milestones, as in the tracker", icon: "flag")
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 90))], spacing: 10) {
+                    ForEach([7, 14, 21, 30, 45, 60, 75], id: \.self) { milestone in
+                        Label("Day \(milestone)", systemImage: day >= milestone ? "checkmark.seal.fill" : "seal")
+                            .font(.caption).foregroundColor(day >= milestone ? AscendTheme.metallicGold : AscendTheme.textSecondary)
+                            .padding(10).background(AscendTheme.cardBackground, in: RoundedRectangle(cornerRadius: 12))
+                    }
                 }
+            } else {
+                let completed = challenge.days.filter { $0.goalsCompleted(for: selectedVariant) == 1 }.count
+                SectionHeader(title: "Daily goal streak", icon: "flame")
+                stat("Days the target was met", "\(completed) / 75")
             }
         }
     }
@@ -143,8 +177,8 @@ struct Challenge75View: View {
                 }
             }
             Text("Week \((selectedDay - 1) / 7 + 1)").foregroundColor(AscendTheme.textSecondary)
-            ChallengeGoalRows(entry: entry)
-            Text("Character XP earned for this day: \(ChallengeEngine.earnedXP(in: store.state, day: selectedDay))")
+            ChallengeGoalRows(entry: entry, variant: selectedVariant)
+            Text("Character XP earned for this day: \(ChallengeEngine.earnedXP(in: store.state, day: selectedDay, variant: selectedVariant))")
                 .font(.subheadline).foregroundColor(AscendTheme.metallicGold)
             GlassCard {
                 VStack(spacing: 12) {
@@ -152,8 +186,7 @@ struct Challenge75View: View {
                     stat("Nutrition", entry.nutrition.isEmpty ? "Not logged" : entry.nutrition)
                     stat("Treat meal", entry.treatMeal.map { $0 ? "Yes" : "No" } ?? "Not logged")
                     stat("Overall day rating", entry.rating.isEmpty ? "Not rated" : entry.rating)
-                    stat("Daily goals completed", entry.goalsCompleted.map { "\($0)/5" } ?? "Not logged")
-                    stat("Completion", entry.completion.map { "\(Int($0 * 100))%" } ?? "Not logged")
+                    stat("Daily goals completed", entry.goalsCompleted(for: selectedVariant).map { "\($0)/\(selectedVariant == .hard ? 5 : 1)" } ?? "Not logged")
                     if !entry.notes.isEmpty { Text(entry.notes).frame(maxWidth: .infinity, alignment: .leading) }
                 }.foregroundColor(AscendTheme.textPrimary)
             }
@@ -175,7 +208,8 @@ struct Challenge75View: View {
             }
             Text("\(challenge.date(for: first).formatted(date: .abbreviated, time: .omitted)) – \(challenge.date(for: last).formatted(date: .abbreviated, time: .omitted))")
                 .font(.caption).foregroundColor(AscendTheme.textSecondary)
-            ChallengeSummaryRows(days: challenge.days.filter { (first...last).contains($0.id) })
+            if selectedVariant == .hard { ChallengeSummaryRows(days: challenge.days.filter { (first...last).contains($0.id) }) }
+            weeklyStudyAllowance(week, number: selectedWeek, challenge: challenge)
             GlassCard {
                 VStack(spacing: 12) {
                     stat("Weight (kg)", number(week.weight))
@@ -192,6 +226,21 @@ struct Challenge75View: View {
             if first <= challenge.dayNumber() {
                 GlowingButton(title: "Weekly check-in", icon: "square.and.pencil") { editingWeek = week }
             }
+        }
+    }
+
+    private func weeklyStudyAllowance(_ week: ChallengeWeek, number weekNumber: Int, challenge: Challenge75) -> some View {
+        let hours = ChallengeEngine.studyHours(for: weekNumber, in: store.state, fallback: challenge)
+        let budget = Decimal(hours) / 10
+        return GlassCard {
+            VStack(alignment: .leading, spacing: 8) {
+                Label("Weekly fun budget", systemImage: "dollarsign.circle")
+                    .font(.headline).foregroundColor(AscendTheme.metallicGold)
+                Text("\(hours.formatted(.number.precision(.fractionLength(0...2)))) study hours × $0.10 = \(budget, format: .currency(code: "USD"))")
+                    .foregroundColor(AscendTheme.textPrimary)
+                Text(week.studyHoursReviewed == true ? "Weekly study total reviewed." : "Calculated from daily logs. Review or enter your total in Weekly check-in.")
+                    .font(.caption).foregroundColor(AscendTheme.textSecondary)
+            }.frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
@@ -228,14 +277,15 @@ private struct ChallengeSummaryRows: View {
 
 struct ChallengeDailyPanel: View {
     @ObservedObject var store: AppDataStore
+    var variant: Challenge75Variant = .hard
     @State private var editing: ChallengeDay?
     var body: some View {
         TimelineView(.periodic(from: .now, by: 60)) { timeline in
             let today = timeline.date
-            if let challenge = store.state.challenge75, (1...75).contains(challenge.dayNumber(on: today)) {
+            if let challenge = store.state.challenge(for: variant), (1...75).contains(challenge.dayNumber(on: today)) {
                 VStack(alignment: .leading, spacing: 12) {
                     SectionHeader(title: "75-day daily goals", subtitle: "Day \(challenge.dayNumber(on: today)) • Shared with your challenge tracker", icon: "calendar.badge.checkmark")
-                    ChallengeGoalRows(entry: challenge.entry(challenge.dayNumber(on: today)))
+                    ChallengeGoalRows(entry: challenge.entry(challenge.dayNumber(on: today)), variant: variant)
                     Button {
                         editing = challenge.entry(challenge.dayNumber(on: Date()))
                     } label: {
@@ -247,15 +297,23 @@ struct ChallengeDailyPanel: View {
                 }
             }
         }
-        .sheet(item: $editing) { ChallengeDayEditor(store: store, entry: $0) }
+        .sheet(item: $editing) { ChallengeDayEditor(store: store, entry: $0, variant: variant) }
     }
 }
 
 private struct ChallengeGoalRows: View {
     let entry: ChallengeDay
+    var variant: Challenge75Variant = .hard
     var body: some View {
         GlassCard {
             VStack(spacing: 14) {
+                if variant == .workout {
+                    Label("Workout / exercise: \(number(entry.workoutMinutes)) minutes (goal 30)", systemImage: (entry.workoutMinutes ?? 0) >= 30 ? "checkmark.circle.fill" : "circle")
+                        .foregroundColor(AscendTheme.textPrimary)
+                } else if variant == .dsa {
+                    Label("LeetCode questions: \(entry.leetcodeQuestions.map(String.init) ?? "Not logged") (goal 3)", systemImage: (entry.leetcodeQuestions ?? 0) >= 3 ? "checkmark.circle.fill" : "circle")
+                        .foregroundColor(AscendTheme.textPrimary)
+                } else {
                 ForEach([ChallengeMetric.learning, .steps, .movement, .water, .sleep]) { metric in
                     HStack {
                         let value = metric.value(entry)
@@ -268,6 +326,7 @@ private struct ChallengeGoalRows: View {
                             .foregroundColor(AscendTheme.cyberCyan)
                     }.font(.subheadline)
                 }
+                }
             }
         }
     }
@@ -277,18 +336,28 @@ struct ChallengeDayEditor: View {
     @ObservedObject var store: AppDataStore
     @Environment(\.dismiss) private var dismiss
     @State var entry: ChallengeDay
+    var variant: Challenge75Variant = .hard
     @State private var error: String?
     var body: some View {
         NavigationStack {
             Form {
-                Section("Five daily goals") {
+                if variant == .workout {
+                    Section("Daily workout goal") {
+                        numeric("Workout / exercise minutes (goal 30+)", $entry.workoutMinutes)
+                    }
+                } else if variant == .dsa {
+                    Section("Daily DSA goal") {
+                        Stepper("LeetCode questions: \(entry.leetcodeQuestions ?? 0)", value: Binding(get: { entry.leetcodeQuestions ?? 0 }, set: { entry.leetcodeQuestions = $0 }), in: 0...100)
+                        Text("Complete at least 3 LeetCode questions each day.").font(.caption)
+                    }
+                } else { Section("Five daily goals") {
                     numeric("Learning hours (target 8+)", $entry.learningHours)
                     numeric("Steps (target 7,000+)", $entry.steps)
                     choice("30+ minutes movement", $entry.movement)
                     numeric("Water litres (target 2+)", $entry.water)
                     numeric("Sleep hours (target 7+)", $entry.sleep)
-                }
-                if loggedMinutes(.career) > 0 || loggedMinutes(.fitness) > 0 {
+                } }
+                if variant == .hard && (loggedMinutes(.career) > 0 || loggedMinutes(.fitness) > 0) {
                     Section("Reuse your logged focus sessions") {
                         if loggedMinutes(.career) > 0 {
                             Button("Use logged career focus time (\(number(Double(loggedMinutes(.career)) / 60)) hrs)") {
@@ -319,8 +388,8 @@ struct ChallengeDayEditor: View {
                     TextField("Notes", text: $entry.notes, axis: .vertical).lineLimit(3...8)
                 }
                 Section {
-                    Text("Goals completed: \(entry.goalsCompleted.map { "\($0)/5" } ?? "Not logged")")
-                    Text("Earn \(ChallengeEngine.goalXP) character XP per goal, \(ChallengeEngine.fullDayBonusXP) extra for all five, and \(ChallengeEngine.reflectionXP) for rating your day. Saving awards only newly earned rewards.")
+                    Text("Goals completed: \(entry.goalsCompleted(for: variant).map { "\($0)/\(variant == .hard ? 5 : 1)" } ?? "Not logged")")
+                    Text(variant == .hard ? "Earn 10 character XP per goal, 15 extra for all five, and 10 XP for a daily rating." : "Earn 10 character XP for the daily target and 10 XP for a daily rating.")
                         .font(.caption)
                     Text("Blank values are excluded from averages; zero and No count as recorded values. Ratings are your choice and never reset the challenge.")
                         .font(.caption)
@@ -333,7 +402,7 @@ struct ChallengeDayEditor: View {
                     Button("Save") {
                         do {
                             var updated = store.state
-                            try ChallengeEngine.saveDay(entry, in: &updated)
+                            try ChallengeEngine.saveDay(entry, in: &updated, variant: variant)
                             store.state = updated
                             store.saveImmediately()
                             dismiss()
@@ -347,7 +416,7 @@ struct ChallengeDayEditor: View {
         }
     }
     private func loggedMinutes(_ category: QuestCategory) -> Int {
-        guard let challenge = store.state.challenge75 else { return 0 }
+        guard let challenge = store.state.challenge(for: variant) else { return 0 }
         let date = challenge.date(for: entry.id)
         let questIDs = Set(store.state.dailyQuests.filter { $0.category == category }.map { $0.id })
         return store.state.focusSessions.filter { session in
@@ -382,22 +451,33 @@ struct ChallengeWeekEditor: View {
     @ObservedObject var store: AppDataStore
     @Environment(\.dismiss) private var dismiss
     @State var entry: ChallengeWeek
+    var variant: Challenge75Variant = .hard
     @State private var error: String?
     var body: some View {
         NavigationStack {
             Form {
-                Section("Body measurements") {
+                if variant == .hard { Section("Body measurements") {
                     numeric("Weight (kg)", $entry.weight)
                     numeric("Waist (in)", $entry.waist)
                     numeric("Chest (in)", $entry.chest)
                     numeric("Arm (in)", $entry.arm)
                     numeric("Leg (in)", $entry.leg)
-                }
+                } }
                 Section("Weekly reflection") {
                     TextField("Gym progress / personal bests", text: $entry.gymProgress, axis: .vertical)
                     TextField("Weekly reflection", text: $entry.reflection, axis: .vertical)
                     TextField("What went well", text: $entry.wentWell, axis: .vertical)
                     TextField("What needs improvement", text: $entry.improve, axis: .vertical)
+                }
+                Section("Study hours and fun budget") {
+                    let selected = store.state.challenge(for: variant)
+                    let logged = selected.map { ChallengeEngine.studyHours(for: entry.id, in: store.state, fallback: $0) } ?? 0
+                    Text("Daily learning-hour logs total \(logged.formatted(.number.precision(.fractionLength(0...2)))) hours this week.")
+                    numeric("Your final study hours (optional override)", $entry.studyHoursOverride)
+                    let hours = entry.studyHoursOverride ?? logged
+                    Text("Fun budget: \(Decimal(hours) / 10, format: .currency(code: "USD")) at 10 cents per study hour. Leave blank to use daily logs.")
+                        .font(.caption)
+                    Text("Save the check-in to confirm this week’s total and allowance.").font(.caption)
                 }
                 Section { Text("Weekly averages, movement days, treat meals, ratings, and goal completion are calculated from your daily logs.").font(.caption) }
             }
@@ -408,7 +488,8 @@ struct ChallengeWeekEditor: View {
                     Button("Save") {
                         do {
                             var updated = store.state
-                            try ChallengeEngine.saveWeek(entry, in: &updated)
+                            entry.studyHoursReviewed = true
+                            try ChallengeEngine.saveWeek(entry, in: &updated, variant: variant)
                             store.state = updated
                             store.saveImmediately()
                             dismiss()
@@ -529,12 +610,13 @@ private struct ChallengeMetricChart: View {
 
 private struct ChallengeXPCard: View {
     @ObservedObject var store: AppDataStore
+    var variant: Challenge75Variant = .hard
     var body: some View {
         GlassCard {
             VStack(alignment: .leading, spacing: 10) {
-                Label("\(ChallengeEngine.earnedXP(in: store.state)) Character XP earned", systemImage: "sparkles")
+                Label("\(ChallengeEngine.earnedXP(in: store.state, variant: variant)) Character XP earned", systemImage: "sparkles")
                     .font(.headline).foregroundColor(AscendTheme.metallicGold)
-                Text("\(ChallengeEngine.goalXP) XP per daily goal • \(ChallengeEngine.fullDayBonusXP) bonus for all five • \(ChallengeEngine.reflectionXP) for a daily rating, whatever its color • \(ChallengeEngine.weeklyReflectionXP) for a weekly reflection.")
+                Text(variant == .hard ? "\(ChallengeEngine.goalXP) XP per daily goal, \(ChallengeEngine.fullDayBonusXP) bonus for all five, \(ChallengeEngine.reflectionXP) for a daily rating, and \(ChallengeEngine.weeklyReflectionXP) for a weekly reflection." : "\(ChallengeEngine.goalXP) XP for meeting the daily goal, \(ChallengeEngine.reflectionXP) for a daily rating, and \(ChallengeEngine.weeklyReflectionXP) for a weekly reflection.")
                 Text("Rated-day milestones: 100 XP at 7, 14, 21, 30, 45, and 60 days; 500 XP at 75 days.")
                 Text("Rewards increase your character's XP, level, and level-based cosmetic unlocks. Each reward is earned once. Editing or missing a day never removes XP.")
             }.font(.subheadline).foregroundColor(AscendTheme.textSecondary)

@@ -2,10 +2,11 @@ import Foundation
 
 public enum ChallengeEngine {
     public static func save(_ day: ChallengeDay, in challenge: inout Challenge75, now: Date = Date()) throws {
-        let values = [day.learningHours, day.steps, day.calories, day.water, day.sleep].compactMap { $0 }
+        let values = [day.learningHours, day.steps, day.calories, day.water, day.sleep, day.workoutMinutes].compactMap { $0 }
         guard (1...75).contains(day.id), day.id <= challenge.dayNumber(on: now),
               values.allSatisfy({ $0.isFinite && $0 >= 0 }),
-              (day.learningHours ?? 0) <= 24, (day.sleep ?? 0) <= 24,
+              (day.learningHours ?? 0) <= 24, (day.sleep ?? 0) <= 24, (day.workoutMinutes ?? 0) <= 1440,
+              (day.leetcodeQuestions ?? 0) >= 0,
               ["", "On Track", "Mostly On Track", "Off Track"].contains(day.nutrition),
               ["", "Green", "Yellow", "Red"].contains(day.rating) else {
             throw QuestEngineError("Use nonnegative values, at most 24 learning or sleep hours, and a day that has already started.")
@@ -16,11 +17,40 @@ public enum ChallengeEngine {
 
     public static func save(_ week: ChallengeWeek, in challenge: inout Challenge75, now: Date = Date()) throws {
         guard (1...11).contains(week.id), (week.id - 1) * 7 < challenge.dayNumber(on: now),
-              [week.weight, week.waist, week.chest, week.arm, week.leg].compactMap({ $0 }).allSatisfy({ $0.isFinite && $0 >= 0 }) else {
+              [week.weight, week.waist, week.chest, week.arm, week.leg, week.studyHoursOverride].compactMap({ $0 }).allSatisfy({ $0.isFinite && $0 >= 0 }),
+              (week.studyHoursOverride ?? 0) <= 168 else {
             throw QuestEngineError("Enter nonnegative measurements for a week that has already started.")
         }
         challenge.weeks.removeAll { $0.id == week.id }
         challenge.weeks.append(week)
+    }
+
+    public static func studyHours(for week: Int, in challenge: Challenge75) -> Double {
+        let first = (week - 1) * 7 + 1
+        let last = min(75, first + 6)
+        guard (1...11).contains(week) else { return 0 }
+        if let override = challenge.week(week).studyHoursOverride { return override }
+        return challenge.days.filter { (first...last).contains($0.id) }
+            .compactMap(\.learningHours).reduce(0, +)
+    }
+
+    public static func funBudget(for week: Int, in challenge: Challenge75) -> Decimal {
+        Decimal(studyHours(for: week, in: challenge)) / 10
+    }
+
+    public static func studyHours(for week: Int, in state: AppState, fallback: Challenge75) -> Double {
+        guard let hard = state.challenge(for: .hard) else { return studyHours(for: week, in: fallback) }
+        if let confirmedHours = hard.week(week).studyHoursOverride { return confirmedHours }
+        let first = (week - 1) * 7 + 1
+        guard (1...11).contains(week) else { return 0 }
+        let start = fallback.date(for: first)
+        let end = fallback.date(for: min(75, first + 6))
+        let matching = hard.days.filter {
+            let date = hard.date(for: $0.id)
+            return date >= start && date <= end
+        }
+        if !matching.isEmpty { return matching.compactMap(\.learningHours).reduce(0, +) }
+        return studyHours(for: week, in: fallback)
     }
 
     public static func average(_ values: [Double?]) -> Double? {
@@ -88,26 +118,27 @@ extension ChallengeEngine {
     /// Old backups without a reward ID use one stable namespace, so restoring them
     /// cannot manufacture a fresh set of rewards.
     public static func rewardPrefix(for challenge: Challenge75) -> String {
-        "challenge75_\(challenge.rewardID?.uuidString ?? "legacy")_"
+        let variantPrefix = challenge.challengeVariant == .hard ? "" : "\(challenge.challengeVariant.rawValue)_"
+        return "challenge75_\(variantPrefix)\(challenge.rewardID?.uuidString ?? "legacy")_"
     }
 
-    public static func earnedXP(in state: AppState, day: Int? = nil) -> Int {
-        guard let challenge = state.challenge75 else { return 0 }
+    public static func earnedXP(in state: AppState, day: Int? = nil, variant: Challenge75Variant = .hard) -> Int {
+        guard let challenge = state.challenge(for: variant) else { return 0 }
         let prefix = rewardPrefix(for: challenge) + (day.map { "day_\($0)_" } ?? "")
         return state.xpTransactions.filter { $0.achievementKey?.hasPrefix(prefix) == true }.reduce(0) { $0 + $1.amount }
     }
 
-    public static func saveDay(_ day: ChallengeDay, in state: inout AppState, now: Date = Date()) throws {
-        guard var challenge = state.challenge75 else { throw QuestEngineError("Add a challenge first.") }
+    public static func saveDay(_ day: ChallengeDay, in state: inout AppState, variant: Challenge75Variant = .hard, now: Date = Date()) throws {
+        guard var challenge = state.challenge(for: variant) else { throw QuestEngineError("Add a challenge first.") }
         try save(day, in: &challenge, now: now)
-        state.challenge75 = challenge
+        state.setChallenge(challenge, for: variant)
         reconcileRewards(in: &state, now: now)
     }
 
-    public static func saveWeek(_ week: ChallengeWeek, in state: inout AppState, now: Date = Date()) throws {
-        guard var challenge = state.challenge75 else { throw QuestEngineError("Add a challenge first.") }
+    public static func saveWeek(_ week: ChallengeWeek, in state: inout AppState, variant: Challenge75Variant = .hard, now: Date = Date()) throws {
+        guard var challenge = state.challenge(for: variant) else { throw QuestEngineError("Add a challenge first.") }
         try save(week, in: &challenge, now: now)
-        state.challenge75 = challenge
+        state.setChallenge(challenge, for: variant)
         reconcileRewards(in: &state, now: now)
     }
 
@@ -115,46 +146,59 @@ extension ChallengeEngine {
     /// XP engine. These are achievement bonuses, not another award of focused minutes.
     @discardableResult
     public static func reconcileRewards(in state: inout AppState, now: Date = Date()) -> Int {
-        guard let challenge = state.challenge75 else { return 0 }
-        let prefix = rewardPrefix(for: challenge)
-        let through = min(75, challenge.dayNumber(on: now))
-        guard through >= 1 else { return 0 }
+        let challenges = state.all75DayChallenges
+        guard !challenges.isEmpty else { return 0 }
         let previousXP = state.avatar.totalCumulativeXP
-        let metrics: [ChallengeMetric] = [.learning, .steps, .movement, .water, .sleep]
-        for day in challenge.days where (1...through).contains(day.id) {
-            for metric in metrics where (metric.value(day) ?? -1) >= metric.target {
-                XPEngine.shared.awardAchievementXP(amount: goalXP,
-                    achievementKey: prefix + "day_\(day.id)_\(metric.rawValue)",
-                    title: "75 Days • Day \(day.id): \(metric.title)", in: &state)
+        for challenge in challenges {
+            let prefix = rewardPrefix(for: challenge)
+            let through = min(75, challenge.dayNumber(on: now))
+            guard through >= 1 else { continue }
+            for day in challenge.days where (1...through).contains(day.id) {
+                if challenge.challengeVariant == .hard {
+                    let metrics: [ChallengeMetric] = [.learning, .steps, .movement, .water, .sleep]
+                    for metric in metrics where (metric.value(day) ?? -1) >= metric.target {
+                        XPEngine.shared.awardAchievementXP(amount: goalXP,
+                            achievementKey: prefix + "day_\(day.id)_\(metric.rawValue)",
+                            title: "75 Days • Day \(day.id): \(metric.title)", in: &state)
+                    }
+                    if day.goalsCompleted == 5 {
+                        XPEngine.shared.awardAchievementXP(amount: fullDayBonusXP,
+                            achievementKey: prefix + "day_\(day.id)_all_goals",
+                            title: "75 Days • Day \(day.id): all five goals", in: &state)
+                    }
+                } else {
+                    let completed = day.goalsCompleted(for: challenge.challengeVariant) == 1
+                    if completed {
+                        let title = challenge.challengeVariant == .workout ? "30 minute workout" : "3 DSA questions"
+                        XPEngine.shared.awardAchievementXP(amount: goalXP,
+                            achievementKey: prefix + "day_\(day.id)_goal",
+                            title: "75 Days • Day \(day.id): \(title)", in: &state)
+                    }
+                }
+                if ["Green", "Yellow", "Red"].contains(day.rating) {
+                    XPEngine.shared.awardAchievementXP(amount: reflectionXP,
+                        achievementKey: prefix + "day_\(day.id)_reflection",
+                        title: "75 Days • Day \(day.id): daily reflection", in: &state)
+                }
             }
-            if day.goalsCompleted == 5 {
-                XPEngine.shared.awardAchievementXP(amount: fullDayBonusXP,
-                    achievementKey: prefix + "day_\(day.id)_all_goals",
-                    title: "75 Days • Day \(day.id): all five goals", in: &state)
+            for week in challenge.weeks where (1...11).contains(week.id) && (week.id - 1) * 7 < through {
+                let hasReflection = [week.gymProgress, week.reflection, week.wentWell, week.improve].contains {
+                    !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                }
+                if hasReflection {
+                    XPEngine.shared.awardAchievementXP(amount: weeklyReflectionXP,
+                        achievementKey: prefix + "week_\(week.id)_reflection",
+                        title: "75 Days • Week \(week.id): reflection", in: &state)
+                }
             }
-            if ["Green", "Yellow", "Red"].contains(day.rating) {
-                XPEngine.shared.awardAchievementXP(amount: reflectionXP,
-                    achievementKey: prefix + "day_\(day.id)_reflection",
-                    title: "75 Days • Day \(day.id): daily reflection", in: &state)
+            let ratedDays = Set(challenge.days.filter {
+                (1...through).contains($0.id) && ["Green", "Yellow", "Red"].contains($0.rating)
+            }.map { $0.id }).count
+            for milestone in milestoneDays where ratedDays >= milestone {
+                XPEngine.shared.awardAchievementXP(amount: milestone == 75 ? 500 : 100,
+                    achievementKey: prefix + "milestone_\(milestone)",
+                    title: "75 Days • \(milestone) rated days completed", in: &state)
             }
-        }
-        for week in challenge.weeks where (1...11).contains(week.id) && (week.id - 1) * 7 < through {
-            let hasReflection = [week.gymProgress, week.reflection, week.wentWell, week.improve].contains {
-                !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            }
-            if hasReflection {
-                XPEngine.shared.awardAchievementXP(amount: weeklyReflectionXP,
-                    achievementKey: prefix + "week_\(week.id)_reflection",
-                    title: "75 Days • Week \(week.id): reflection", in: &state)
-            }
-        }
-        let ratedDays = Set(challenge.days.filter {
-            (1...through).contains($0.id) && ["Green", "Yellow", "Red"].contains($0.rating)
-        }.map { $0.id }).count
-        for milestone in milestoneDays where ratedDays >= milestone {
-            XPEngine.shared.awardAchievementXP(amount: milestone == 75 ? 500 : 100,
-                achievementKey: prefix + "milestone_\(milestone)",
-                title: "75 Days • \(milestone) rated days completed", in: &state)
         }
         return state.avatar.totalCumulativeXP - previousXP
     }

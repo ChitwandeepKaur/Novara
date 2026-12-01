@@ -12,11 +12,23 @@ public struct ChallengeDay: Identifiable, Codable, Equatable, Sendable {
     public var sleep: Double?
     public var rating = ""
     public var notes = ""
+    public var workoutMinutes: Double?
+    public var leetcodeQuestions: Int?
     public init(id: Int) { self.id = id }
-    public var goalsCompleted: Int? {
+    public var goalsCompleted: Int? { goalsCompleted(for: .hard) }
+    public func goalsCompleted(for variant: Challenge75Variant) -> Int? {
+        switch variant {
+        case .workout:
+            guard workoutMinutes != nil else { return nil }
+            return (workoutMinutes ?? 0) >= 30 ? 1 : 0
+        case .dsa:
+            guard leetcodeQuestions != nil else { return nil }
+            return (leetcodeQuestions ?? 0) >= 3 ? 1 : 0
+        case .hard:
         guard learningHours != nil || steps != nil || movement != nil || water != nil || sleep != nil else { return nil }
         return [(learningHours ?? -1) >= 8, (steps ?? -1) >= 7000, movement == true,
                 (water ?? -1) >= 2, (sleep ?? -1) >= 7].filter { $0 }.count
+        }
     }
     public var completion: Double? { goalsCompleted.map { Double($0) / 5 } }
 }
@@ -32,18 +44,23 @@ public struct ChallengeWeek: Identifiable, Codable, Equatable, Sendable {
     public var reflection = ""
     public var wentWell = ""
     public var improve = ""
+    public var studyHoursOverride: Double?
+    public var studyHoursReviewed: Bool?
     public init(id: Int) { self.id = id }
 }
 
 public struct Challenge75: Codable, Equatable, Sendable {
     public static let sourceURL = "https://docs.google.com/spreadsheets/d/1BVxgXNfHQ8Df8WbR9VStG6ucLBfQ-qrhFWeElWWlA-o/edit"
     public var rewardID: UUID? = UUID()
+    public var variant: Challenge75Variant? = nil
     public var startDate: Date
     public var days: [ChallengeDay] = []
     public var weeks: [ChallengeWeek] = []
-    public init(startDate: Date = Calendar.current.date(from: DateComponents(year: 2026, month: 11, day: 9))!) {
+    public init(startDate: Date = Calendar.current.date(from: DateComponents(year: 2026, month: 11, day: 9))!, variant: Challenge75Variant = .hard) {
         self.startDate = Calendar.current.startOfDay(for: startDate)
+        self.variant = variant
     }
+    public var challengeVariant: Challenge75Variant { variant ?? .hard }
     public func date(for day: Int, calendar: Calendar = .current) -> Date {
         calendar.date(byAdding: .day, value: day - 1, to: calendar.startOfDay(for: startDate))!
     }
@@ -84,6 +101,21 @@ public enum ChallengeMetric: String, CaseIterable, Identifiable {
         case .sleep: return day.sleep
         case .movement: return day.movement.map { $0 ? 1 : 0 }
         case .green: return day.rating.isEmpty ? nil : (day.rating == "Green" ? 1 : 0)
+        }
+    }
+}
+
+public enum Challenge75Variant: String, CaseIterable, Codable, Identifiable, Sendable {
+    case hard
+    case workout
+    case dsa
+
+    public var id: String { rawValue }
+    public var title: String {
+        switch self {
+        case .hard: return "75 Day Hard"
+        case .workout: return "75 Day Workout Challenge"
+        case .dsa: return "75 Day DSA Challenge"
         }
     }
 }
