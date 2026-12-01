@@ -82,36 +82,49 @@ public enum WeeklyPlanEngine {
             }
             // Nested practice checklists stay out of the main task list.
             if raw.hasPrefix("  ") || raw.hasPrefix("\t") { continue }
-            guard let open = line.lastIndex(of: "("), line.hasSuffix(")") else { continue }
-            let timing = String(line[line.index(after: open)..<line.index(before: line.endIndex)])
-            let matches = timePattern.matches(in: timing, range: NSRange(timing.startIndex..., in: timing))
-            guard !matches.isEmpty else { continue }
+            let hasListMarker = line.range(of: "^(?:[-*]\\s+|\\d+[.)]\\s+)", options: .regularExpression) != nil
             guard let day = weekday else {
-                result.warnings.append("Line \(index + 1): add a weekday heading before this task.")
+                if hasListMarker { result.warnings.append("Line \(index + 1): add a weekday heading before this task.") }
                 continue
             }
-            var title = String(line[..<open]).trimmingCharacters(in: .whitespacesAndNewlines)
-            title = title.replacingOccurrences(of: "^(?:#{1,6}\\s*|[-*]\\s*(?:\\[[ xX]\\]\\s*)?|\\d+[.)]\\s*)", with: "", options: .regularExpression)
+            var title = line.replacingOccurrences(of: "^(?:[-*]\\s*(?:\\[[ xX]\\]\\s*)?|\\d+[.)]\\s*)", with: "", options: .regularExpression)
+            title = title.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !title.isEmpty else { continue }
-            for match in matches.prefix(1) {
-                guard let valueRange = Range(match.range(at: 1), in: timing),
-                      let unitRange = Range(match.range(at: 3), in: timing),
-                      let value = Double(timing[valueRange]) else { continue }
-                let unit = timing[unitRange].lowercased()
-                let duration = Int((value * (unit.hasPrefix("h") ? 60 : 1)).rounded())
-                guard (5...720).contains(duration) else {
-                    result.warnings.append("Line \(index + 1): duration must be 5 to 720 minutes.")
+
+            var duration = 60
+            var optional = false
+            var external = false
+            var notes = "Duration not specified. 60-minute estimate; adjust as needed."
+            if let open = title.lastIndex(of: "("), title.hasSuffix(")") {
+                let timing = String(title[title.index(after: open)..<title.index(before: title.endIndex)])
+                let matches = timePattern.matches(in: timing, range: NSRange(timing.startIndex..., in: timing))
+                if let match = matches.first {
+                    guard let valueRange = Range(match.range(at: 1), in: timing),
+                          let unitRange = Range(match.range(at: 3), in: timing),
+                          let value = Double(timing[valueRange]) else { continue }
+                    let unit = timing[unitRange].lowercased()
+                    duration = Int((value * (unit.hasPrefix("h") ? 60 : 1)).rounded())
+                    guard (5...720).contains(duration) else {
+                        result.warnings.append("Line \(index + 1): duration must be 5 to 720 minutes.")
+                        continue
+                    }
+                    let following = String(timing[Range(match.range, in: timing)!.upperBound...])
+                    let clause = following.components(separatedBy: ";").first ?? following
+                    optional = clause.lowercased().contains("optional") && !clause.lowercased().contains("core") && !clause.lowercased().contains("+ optional")
+                    external = timing.lowercased().contains("outside")
+                    notes = timing
+                    title = String(title[..<open]).trimmingCharacters(in: .whitespacesAndNewlines)
+                } else if !hasListMarker {
                     continue
                 }
-                let following = String(timing[Range(match.range, in: timing)!.upperBound...])
-                let clause = following.components(separatedBy: ";").first ?? following
-                let optional = clause.lowercased().contains("optional") && !clause.lowercased().contains("core") && !clause.lowercased().contains("+ optional")
-                result.items.append(WeeklyPlanItem(weekday: day,
-                    title: title,
-                    minutes: duration, optional: optional, external: timing.lowercased().contains("outside"), notes: timing))
+            } else if !hasListMarker {
+                continue
             }
+            guard !title.isEmpty else { continue }
+            result.items.append(WeeklyPlanItem(weekday: day, title: title, minutes: duration,
+                                               optional: optional, external: external, notes: notes))
         }
-        if result.items.isEmpty { result.warnings.append("No task headings found. Use a weekday heading followed by task names ending in a duration, such as Python: Collections (60 min).") }
+        if result.items.isEmpty { result.warnings.append("No task headings found. Use weekday headings followed by task list items. Durations are optional.") }
         return result
     }
 

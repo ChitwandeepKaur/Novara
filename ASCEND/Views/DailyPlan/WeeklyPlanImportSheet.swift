@@ -31,10 +31,10 @@ struct WeeklyPlanImportSheet: View {
                         }
                         TextEditor(text: $text).frame(minHeight: 180).accessibilityLabel("Weekly plan text")
                         Text(requiredBaseline
-                             ? "Use weekday headings and task titles ending in durations. Each included heading becomes a required task for the week. Nested exercises are skipped. PDF files must contain selectable text."
-                             : "Use weekday headings and task titles ending in durations. Each main heading becomes one task. Nested exercises are skipped; optional durations stay in the heading notes. PDF files must contain selectable text.")
+                             ? "Use weekday headings followed by task list items. Durations are optional. Missing durations get an editable 60-minute estimate. Each included heading becomes a required task. PDF files must contain selectable text."
+                             : "Use weekday headings followed by task list items. Durations are optional. Missing durations get an editable 60-minute estimate. Nested exercises are skipped. PDF files must contain selectable text.")
                             .font(.caption)
-                        Text("Monday\nPython: Collections and mutability (60 min)\nAdvanced Python CLI: Project setup (90 min)\nTuesday\nYour next topic (60 min)")
+                        Text("Monday\n- Python: Collections and mutability\n- Advanced Python CLI: Project setup\nTuesday\n- Your next topic")
                             .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
                         Button("Extract tasks") { extract() }
                             .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
