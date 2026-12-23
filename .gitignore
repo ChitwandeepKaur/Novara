@@ -1,0 +1,44 @@
+# Build output and simulator data
+.build/
+build/
+DerivedData/
+tmp/
+*.xcresult
+*.ipa
+*.dSYM/
+*.dSYM.zip
+*.log
+
+# Xcode user data
+.DS_Store
+xcuserdata/
+*.xcuserstate
+*.xccheckout
+*.xcscmblueprint
+
+# Local config and signing material
+.env
+.env.*
+!.env.example
+*.local.xcconfig
+Local.xcconfig
+LocalConfig/
+Secrets/
+Secrets.*
+*.p8
+*.p12
+*.pem
+*.key
+*.mobileprovision
+*.provisionprofile
+
+# Local Novara progress and exported backups
+Backups/
+PersonalBackups/
+ascend_state*.json
+Novara-Backup*.json
+novara-recovery-*.json
+novara-conflict-*.json
+*.backup
+*.backup.json
+*.bak
